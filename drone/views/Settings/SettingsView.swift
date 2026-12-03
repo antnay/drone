@@ -19,6 +19,9 @@ struct SettingsView: View {
             Tab("Playback", systemImage: "speaker.wave.2") {
                 PlaybackSettingsView()
             }
+            Tab("Libraries", systemImage: "externaldrive") {
+                LibrarySettingsView()
+            }
             // Additional tabs (Behaviors, Appearance, …) go here later.
         }
         .frame(width: 1000, height: 500, alignment: .center)

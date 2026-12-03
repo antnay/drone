@@ -5,11 +5,14 @@
 //  Created by Anthony on 9/4/25.
 //
 
+import SwiftData
 import SwiftUI
 
 struct SongsView: View {
     @EnvironmentObject var server: Server
     @EnvironmentObject var player: APlayer
+    @EnvironmentObject var router: NavigationRouter
+    @Environment(\.modelContext) private var modelContext
     @State private var songs: [Song] = []
     @State private var isLoading = false
     @State private var hasMore = true
@@ -144,16 +147,10 @@ struct SongsView: View {
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(song.artist)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                linkText(song.artist) { navigateToArtist(song) }
                     .frame(width: 180, alignment: .leading)
 
-                Text(song.album)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                linkText(song.album) { navigateToAlbum(song) }
                     .frame(width: 200, alignment: .leading)
 
                 Text(song.year > 0 ? song.year.description : "—")
@@ -190,6 +187,32 @@ struct SongsView: View {
         }
     }
 
+    /// A secondary-text cell (artist/album) that navigates on click. Plain
+    /// button with its own contentShape so the tap target is just the text and
+    /// doesn't also fire the row's play action. Underlines on hover.
+    private func linkText(
+        _ title: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        LinkText(title: title, action: action)
+    }
+
+    private func navigateToArtist(_ song: Song) {
+        let id = song.artistId
+        guard !id.isEmpty else { return }
+        let d = FetchDescriptor<Artist>(predicate: #Predicate { $0.artistID == id })
+        guard let artist = (try? modelContext.fetch(d))?.first else { return }
+        router.navigate(to: artist)
+    }
+
+    private func navigateToAlbum(_ song: Song) {
+        let id = song.albumId
+        guard !id.isEmpty else { return }
+        let d = FetchDescriptor<Album>(predicate: #Predicate { $0.albumId == id })
+        guard let album = (try? modelContext.fetch(d))?.first else { return }
+        router.navigate(to: album)
+    }
+
     private func loadMore() {
         guard !isLoading, hasMore else { return }
         isLoading = true
@@ -219,5 +242,29 @@ struct SongsView: View {
 
     private func formattedDuration(_ seconds: Int) -> String {
         "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
+    }
+}
+
+/// Clickable secondary-text link (artist / album) used inside a song row.
+/// Owns its own hover state so it can underline on hover without affecting the
+/// surrounding row. `.contentShape` keeps the tap target to the text alone so
+/// it doesn't bubble up to the row's play button.
+private struct LinkText: View {
+    let title: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(isHovered ? Color.primary : .secondary)
+                .underline(isHovered)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }

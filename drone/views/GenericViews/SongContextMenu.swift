@@ -1,13 +1,109 @@
 import SwiftData
 import SwiftUI
 
+// MARK: - Shared song actions
+
+/// Favorite + rating actions for a song. Optimistic: flips the local @Model
+/// value immediately, fires the API, reverts on failure. Kept here so the
+/// ellipsis button and the right-click menu share one implementation.
+@MainActor
+enum SongMetadataActions {
+    static func toggleFavorite(_ song: Song, server: Server) {
+        let newValue = !song.starred
+        song.starred = newValue
+        let id = song.songID
+        Task { @MainActor in
+            do {
+                if newValue { try await server.star(id: id) }
+                else { try await server.unstar(id: id) }
+                NotificationCenter.default.post(name: .droneFavoritesChanged, object: nil)
+            } catch {
+                // Only revert if the user hasn't toggled again since: a rapid
+                // double-tap can land a second optimistic flip before this
+                // catch runs, and a blind revert would clobber it.
+                if song.starred == newValue { song.starred = !newValue }
+                Server.logger.error(
+                    "Song favorite toggle failed: \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+
+    static func setRating(_ song: Song, rating: Int, server: Server) {
+        let previous = song.userRating
+        // Re-selecting the current rating clears it (0), matching the album path.
+        let newValue = rating == previous ? 0 : rating
+        song.userRating = newValue
+        let id = song.songID
+        Task { @MainActor in
+            do {
+                try await server.setRating(id: id, rating: newValue)
+                NotificationCenter.default.post(name: .droneFavoritesChanged, object: nil)
+            } catch {
+                // Only revert if our optimistic value is still the current one;
+                // a rapid re-tap may have set a newer value we mustn't stomp.
+                if song.userRating == newValue { song.userRating = previous }
+                Server.logger.error(
+                    "Song rating failed: \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+
+    static func addToPlaylist(_ song: Song, playlistId: String, server: Server) {
+        let id = song.songID
+        Task { @MainActor in
+            do {
+                try await server.updatePlaylist(
+                    playlistId: playlistId, songIdsToAdd: [id]
+                )
+            } catch {
+                Server.logger.error(
+                    "Add song to playlist failed: \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+}
+
+// MARK: - Shared menu items
+
+/// The favorite / rating / add-to-playlist items shared by both song menus.
+@MainActor
+@ViewBuilder
+func songMetadataMenuItems(
+    song: Song,
+    server: Server,
+    playlistCreation: PlaylistCreationCoordinator
+) -> some View {
+    Button { SongMetadataActions.toggleFavorite(song, server: server) } label: {
+        Label(
+            song.starred ? "Remove from Favorites" : "Favorite",
+            systemImage: song.starred ? "heart.slash" : "heart"
+        )
+    }
+    RatingMenu(current: song.userRating) {
+        SongMetadataActions.setRating(song, rating: $0, server: server)
+    }
+    AddToPlaylistMenu(
+        onAddToExisting: {
+            SongMetadataActions.addToPlaylist(song, playlistId: $0, server: server)
+        },
+        onCreateNew: {
+            playlistCreation.requestNewPlaylist(songIds: [song.songID])
+        }
+    )
+}
+
 // MARK: - Ellipsis menu button
 
 struct SongMenuButton: View {
     let song: Song
     var font: Font = .system(size: 12)
+    @EnvironmentObject var server: Server
     @EnvironmentObject var player: APlayer
     @EnvironmentObject var router: NavigationRouter
+    @EnvironmentObject var playlistCreation: PlaylistCreationCoordinator
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
@@ -33,6 +129,10 @@ struct SongMenuButton: View {
         Button { player.addToQueue(song: song) } label: {
             Label("Add to Queue", systemImage: "text.badge.plus")
         }
+        Divider()
+        songMetadataMenuItems(
+            song: song, server: server, playlistCreation: playlistCreation
+        )
         Divider()
         Button { navigateToAlbum() } label: {
             Label("Go to Album", systemImage: "square.stack")
@@ -63,8 +163,10 @@ struct SongMenuButton: View {
 
 private struct SongContextMenuModifier: ViewModifier {
     let song: Song
+    @EnvironmentObject var server: Server
     @EnvironmentObject var player: APlayer
     @EnvironmentObject var router: NavigationRouter
+    @EnvironmentObject var playlistCreation: PlaylistCreationCoordinator
     @Environment(\.modelContext) private var modelContext
 
     func body(content: Content) -> some View {
@@ -75,6 +177,10 @@ private struct SongContextMenuModifier: ViewModifier {
             Button { player.addToQueue(song: song) } label: {
                 Label("Add to Queue", systemImage: "text.badge.plus")
             }
+            Divider()
+            songMetadataMenuItems(
+                song: song, server: server, playlistCreation: playlistCreation
+            )
             Divider()
             Button { navigateToAlbum() } label: {
                 Label("Go to Album", systemImage: "square.stack")

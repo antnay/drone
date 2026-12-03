@@ -67,8 +67,9 @@ struct SourceView: View {
                     }
                     
                     Button("Sync Library", systemImage: "arrow.clockwise") {
+                        // Explicit manual sync → force past the scan gate.
                         Task {
-                            await server.sync(modelContext: modelContext)
+                            await server.sync(modelContext: modelContext, force: true)
                         }
                     }
                     .disabled(server.isLoading)

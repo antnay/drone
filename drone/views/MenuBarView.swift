@@ -145,19 +145,10 @@ struct MenuBarView: View {
                 .padding(.bottom, 4)
 
             ForEach(Array(nextSongs.enumerated()), id: \.offset) { offset, song in
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(song.title)
-                            .font(.system(size: 12))
-                            .lineLimit(1)
-                        Text(song.artist)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                }
-                .padding(.vertical, 4)
+                // The displayed slice starts at player.curIndex + 1, so the real
+                // queue index of this row is that start plus its offset. jumpTo
+                // bounds-checks, so a stale index just no-ops.
+                UpNextRow(song: song, queueIndex: player.curIndex + 1 + offset)
 
                 if offset < nextSongs.count - 1 {
                     Divider().opacity(0.15)
@@ -193,5 +184,40 @@ struct MenuBarView: View {
         )
         guard let artist = (try? modelContext.fetch(descriptor))?.first else { return }
         router.navigate(to: artist)
+    }
+}
+
+// MARK: - Up next row
+
+/// A single tappable "Up Next" row. Jumping to the song is its whole action;
+/// hover highlight mirrors QueueSidebarRow. Pulled into its own view so each row
+/// owns its hover state.
+private struct UpNextRow: View {
+    let song: Song
+    let queueIndex: Int
+    @EnvironmentObject var player: APlayer
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: { player.jumpTo(index: queueIndex) }) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(song.title)
+                        .font(.system(size: 12))
+                        .lineLimit(1)
+                    Text(song.artist)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 6)
+            .background(isHovered ? Color.primary.opacity(0.05) : .clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }

@@ -7,8 +7,6 @@ struct PlayerView: View {
     @EnvironmentObject var router: NavigationRouter
     @Environment(\.modelContext) private var modelContext
     @State private var image: NSImage?
-    @State private var scrubValue: Double = 0
-    @State private var isScrubbing = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,18 +26,17 @@ struct PlayerView: View {
             .padding(.bottom, 8)
             .background(.regularMaterial)
         }
-        .onChange(of: player.currentTime) { _, newTime in
-            if !isScrubbing { scrubValue = newTime }
-        }
-        .onChange(of: player.current) { _, _ in
-            scrubValue = 0
-        }
         .task(id: player.current?.songID) {
             image = nil
             guard let id = player.current?.coverArt, !id.isEmpty else { return }
-            if let data = try? await server.getCoverArt(id: id) {
-                image = try? await ImageCacheManager.shared.image(for: id, data: data)
-            }
+            // Small transport thumbnail; the manager checks cache before fetch.
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
+            let pixelSize = Int(80 * scale)
+            guard let url = server.coverArtURL(id: id, size: ImageCacheManager.masterSize) else { return }
+            image = try? await ImageCacheManager.shared.image(
+                for: id,
+                pixelSize: pixelSize
+            ) { try await URLSession.shared.data(from: url).0 }
         }
     }
 
@@ -143,35 +140,17 @@ struct PlayerView: View {
                 .buttonStyle(.plain)
             }
 
-            scrubBar
+            // Leaf subview that observes `player.clock` directly. This is the
+            // ONLY view invalidated by the 4 Hz time tick — PlayerView and its
+            // environment-object siblings (ContentView, etc.) are not.
+            PlaybackProgressBar(
+                clock: player.clock,
+                duration: player.currentDuration,
+                hasTrack: player.current != nil,
+                onSeek: { player.seek(to: $0) }
+            )
         }
         .frame(maxWidth: 480)
-    }
-
-    private var scrubBar: some View {
-        HStack(spacing: 6) {
-            Text(formatTime(isScrubbing ? scrubValue : player.currentTime))
-                .font(.system(size: 10).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 36, alignment: .trailing)
-
-            Slider(
-                value: $scrubValue,
-                in: 0...max(1, player.currentDuration)
-            ) { editing in
-                isScrubbing = editing
-                if !editing {
-                    player.seek(to: scrubValue)
-                }
-            }
-            .controlSize(.small)
-            .disabled(player.current == nil)
-
-            Text(formatTime(player.currentDuration))
-                .font(.system(size: 10).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 36, alignment: .leading)
-        }
     }
 
     // MARK: - Right: volume
@@ -216,6 +195,54 @@ struct PlayerView: View {
         case ..<0.33: return "speaker.wave.1.fill"
         case ..<0.66: return "speaker.wave.2.fill"
         default: return "speaker.wave.3.fill"
+        }
+    }
+}
+
+/// Leaf view that owns all time-dependent progress UI (elapsed/remaining labels
+/// and the scrubber). It `@ObservedObject`s the `PlaybackClock` so the 4 Hz
+/// `currentTime` tick only re-evaluates THIS view — not `PlayerView` or any
+/// `@EnvironmentObject var player` holder. Scrubbing state lives here too, since
+/// it's only meaningful while this view is on screen.
+private struct PlaybackProgressBar: View {
+    @ObservedObject var clock: PlaybackClock
+    let duration: Double
+    let hasTrack: Bool
+    let onSeek: (Double) -> Void
+
+    @State private var scrubValue: Double = 0
+    @State private var isScrubbing = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(formatTime(isScrubbing ? scrubValue : clock.currentTime))
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 36, alignment: .trailing)
+
+            Slider(
+                value: $scrubValue,
+                in: 0...max(1, duration)
+            ) { editing in
+                isScrubbing = editing
+                if !editing {
+                    onSeek(scrubValue)
+                }
+            }
+            .controlSize(.small)
+            .disabled(!hasTrack)
+
+            Text(formatTime(duration))
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 36, alignment: .leading)
+        }
+        // Keep the slider in sync with the clock while not actively dragging.
+        // A track change sets `clock.currentTime = 0` (see APlayer.play()), so
+        // this same handler also resets the slider to 0 on a new track — no
+        // separate `player.current` observation needed.
+        .onChange(of: clock.currentTime) { _, newTime in
+            if !isScrubbing { scrubValue = newTime }
         }
     }
 

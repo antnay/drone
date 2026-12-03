@@ -12,6 +12,7 @@ struct ContentView: View {
     @EnvironmentObject var player: APlayer
     @EnvironmentObject var router: NavigationRouter
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.modelContext) private var modelContext
     @State private var searchText: String = ""
     @FocusState private var isSearchFocused: Bool
 
@@ -81,11 +82,31 @@ struct ContentView: View {
                                 router.pendingArtist = nil
                             }
                         }
+                        .onChange(of: router.pendingGenre) { _, genre in
+                            if let genre {
+                                searchText = ""
+                                router.path.append(genre)
+                                router.pendingGenre = nil
+                            }
+                        }
+                        .onChange(of: router.pendingPlaylist) { _, playlist in
+                            if let playlist {
+                                searchText = ""
+                                router.path.append(playlist)
+                                router.pendingPlaylist = nil
+                            }
+                        }
                         .navigationDestination(for: Album.self) { album in
                             AlbumDetailView(album: album)
                         }
                         .navigationDestination(for: Artist.self) { artist in
                             ArtistDetailView(artist: artist)
+                        }
+                        .navigationDestination(for: GenreDestination.self) { genre in
+                            GenreAlbumsView(genre: genre.name)
+                        }
+                        .navigationDestination(for: PlaylistDestination.self) { playlist in
+                            PlaylistDetailView(destination: playlist)
                         }
                         .toolbar {
                             ToolbarItem(placement: .navigation) {
@@ -131,6 +152,24 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .droneReopenRequested)) { _ in
             openWindow(id: "main")
+        }
+        .task {
+            // Auto-sync on launch. Cheap and safe thanks to the scan gate inside
+            // `sync`: if the server hasn't rescanned since our last sync (and we
+            // already have data), this is a single getScanStatus call and skips.
+            // Not forced, so it never performs a destructive resync here.
+            await server.sync(modelContext: modelContext)
+        }
+        // Keep the shared playlist cache warm so the "Add to Playlist" menu can
+        // list existing playlists synchronously (macOS won't refresh an open menu
+        // with async data). Refresh on launch, when the server connects, and when
+        // a playlist is created/renamed/deleted anywhere in the app.
+        .task { await PlaylistStore.shared.refresh(server: server) }
+        .onChange(of: server.baseURL) { _, _ in
+            Task { await PlaylistStore.shared.refresh(server: server) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dronePlaylistsChanged)) { _ in
+            Task { await PlaylistStore.shared.refresh(server: server) }
         }
     }
 }

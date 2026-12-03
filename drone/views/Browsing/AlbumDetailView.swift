@@ -11,6 +11,7 @@ struct AlbumDetailView: View {
     @EnvironmentObject var server: Server
     @EnvironmentObject var player: APlayer
     @EnvironmentObject var router: NavigationRouter
+    @EnvironmentObject var playlistCreation: PlaylistCreationCoordinator
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.modelContext) private var modelContext
     let album: Album
@@ -18,8 +19,29 @@ struct AlbumDetailView: View {
     @State private var isLoading = true
     @State private var image: NSImage?
     @State private var hoveredSongID: String?
+    @State private var isArtistHovered = false
 
     var body: some View {
+        // Guard against the narrow race where a background sync deletes this
+        // album while the user is viewing it (AlbumDetailView holds the Album as
+        // a navigation value, so the model can go `isDeleted` out from under us).
+        // Reading a deleted model's persisted properties can trap, so bail to a
+        // graceful placeholder rather than rendering header/songList off it.
+        if album.isDeleted {
+            VStack(spacing: 8) {
+                Image(systemName: "questionmark.square.dashed")
+                    .font(.system(size: 36))
+                    .foregroundStyle(.secondary)
+                Text("This album is no longer in your library")
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
@@ -41,6 +63,16 @@ struct AlbumDetailView: View {
         .task {
             await loadAlbum()
         }
+    }
+
+    private var albumActions: AlbumActions {
+        AlbumActions(
+            album: album,
+            server: server,
+            player: player,
+            router: router,
+            modelContext: modelContext
+        )
     }
 
     private var header: some View {
@@ -95,13 +127,28 @@ struct AlbumDetailView: View {
                     .font(.system(size: 24, weight: .semibold))
                     .lineLimit(2)
 
-                Text(album.artist)
-                    .font(.system(size: 24, weight: .regular))
-                    .foregroundStyle(.accent)
+                // Artist name links to the artist's detail. Same accent styling
+                // as before; underlines on hover like the Songs-view links.
+                Button { albumActions.navigateToArtist() } label: {
+                    Text(album.artist)
+                        .font(.system(size: 24, weight: .regular))
+                        .foregroundStyle(.accent)
+                        .underline(isArtistHovered)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isArtistHovered = $0 }
 
                 HStack(spacing: 4) {
                     if !album.genre.isEmpty {
-                        Text(album.genre)
+                        // Genre is a link to a locally-filtered albums list.
+                        Button {
+                            router.navigate(to: GenreDestination(name: album.genre))
+                        } label: {
+                            Text(album.genre)
+                                .foregroundStyle(.accent)
+                        }
+                        .buttonStyle(.plain)
                     }
                     if album.year > 0 {
                         if !album.genre.isEmpty { Text("·") }
@@ -114,6 +161,23 @@ struct AlbumDetailView: View {
                 }
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
+
+                Spacer().frame(height: 8)
+
+                // Favorite + rating row.
+                HStack(spacing: 12) {
+                    Button {
+                        albumActions.toggleFavorite()
+                    } label: {
+                        Image(systemName: album.starred ? "heart.fill" : "heart")
+                            .font(.system(size: 16))
+                            .foregroundStyle(album.starred ? Color.accentColor : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(album.starred ? "Remove from Favorites" : "Favorite")
+
+                    StarRatingControl(rating: album.userRating) { albumActions.setRating($0) }
+                }
 
                 Spacer().frame(height: 12)
 
@@ -131,13 +195,8 @@ struct AlbumDetailView: View {
 
                     Menu {
                         albumMenuButtons(
-                            AlbumActions(
-                                album: album,
-                                server: server,
-                                player: player,
-                                router: router,
-                                modelContext: modelContext
-                            ),
+                            albumActions,
+                            playlistCreation: playlistCreation,
                             includeGoToArtist: false
                         )
                     } label: {
@@ -226,14 +285,17 @@ struct AlbumDetailView: View {
     }
 
     private func loadAlbum() async {
-        // Load cover art
+        // Load cover art. The header draws it at 280pt; request ~2× in pixels so
+        // it stays crisp on Retina while the manager handles cache + downsample.
         if !album.coverArt.isEmpty {
             let id = album.coverArt
-            if let data = try? await server.getCoverArt(id: id) {
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
+            let pixelSize = Int(280 * scale)
+            if let url = server.coverArtURL(id: id, size: ImageCacheManager.masterSize) {
                 image = try? await ImageCacheManager.shared.image(
                     for: id,
-                    data: data
-                )
+                    pixelSize: pixelSize
+                ) { try await URLSession.shared.data(from: url).0 }
             }
         }
         // Load songs

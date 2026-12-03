@@ -127,6 +127,10 @@ struct AlbumListResponse: Codable, Identifiable {
     let contributors: [Contributor]?
     let displayComposer: String?
     let explicitStatus: String?
+    // Favorite / rating state (OpenSubsonic). `starred` is an ISO date string
+    // when the album is favorited, absent otherwise.
+    let starred: String?
+    let userRating: Int?
 
     var createdDate: Date? {
         guard let created = created else { return nil }
@@ -180,6 +184,10 @@ struct SongResponse: Codable, Identifiable {
     let artistId: String?
     let type: String?
     let discNumber: Int?
+    // Favorite / rating state (OpenSubsonic). `starred` is an ISO date string
+    // when the song is favorited, absent otherwise.
+    let starred: String?
+    let userRating: Int?
 }
 
 struct SearchResult3: Codable {
@@ -247,9 +255,174 @@ struct ArtistInfo: Codable, Identifiable {
 struct ScanStatus: Codable {
     let scanning: Bool
     let count: Int
-    let folderCount: Int
-    let lastScan: String
-    let scanType: String
-    let elapsedTime: Int
+    // Fields past `scanning`/`count` are OpenSubsonic extensions that not every
+    // server (or scan state) populates, so they're optional. `lastScan` is the
+    // ISO-8601 timestamp of the last completed scan — the signal `sync` gates on.
+    let folderCount: Int?
+    let lastScan: String?
+    let scanType: String?
+    let elapsedTime: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case scanning, count, folderCount, lastScan, scanType, elapsedTime
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // `scanning` is the one field every Subsonic server returns; requiring it
+        // (via `decode`, not `decodeIfPresent`) keeps the SubsonicResponse key
+        // probe from matching an unrelated top-level object into ScanStatus.
+        self.scanning = try c.decode(Bool.self, forKey: .scanning)
+        self.count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
+        self.folderCount = try c.decodeIfPresent(Int.self, forKey: .folderCount)
+        self.lastScan = try c.decodeIfPresent(String.self, forKey: .lastScan)
+        self.scanType = try c.decodeIfPresent(String.self, forKey: .scanType)
+        self.elapsedTime = try c.decodeIfPresent(Int.self, forKey: .elapsedTime)
+    }
+
+    /// Parses `lastScan` into a `Date`. OpenSubsonic emits RFC-3339/ISO-8601;
+    /// we try with and without fractional seconds.
+    var lastScanDate: Date? {
+        guard let lastScan else { return nil }
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFraction.date(from: lastScan) { return d }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: lastScan)
+    }
+}
+
+// MARK: - Playlists
+
+/// Payload for `getPlaylists` → `{ playlist: [...] }`.
+struct PlaylistsResponse: Codable {
+    let playlist: [PlaylistResponse]
+
+    init(playlist: [PlaylistResponse] = []) {
+        self.playlist = playlist
+    }
+}
+
+/// A single playlist, as returned by both `getPlaylists` (no entries) and
+/// `getPlaylist` (with `entry` populated). All fields past `id`/`name` are
+/// optional, so the custom decoder rejects foreign objects — see below — to
+/// avoid winning the `SubsonicResponse` key-probe against the real key.
+struct PlaylistResponse: Codable, Identifiable {
+    let id: String
+    let name: String
+    let comment: String?
+    let owner: String?
+    let `public`: Bool?
+    let songCount: Int?
+    let duration: Int?
+    let created: String?
+    let changed: String?
+    let coverArt: String?
+    let entry: [SongResponse]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, comment, owner, `public`, songCount, duration
+        case created, changed, coverArt, entry
+    }
+
+    init(
+        id: String, name: String, comment: String? = nil, owner: String? = nil,
+        public: Bool? = nil, songCount: Int? = nil, duration: Int? = nil,
+        created: String? = nil, changed: String? = nil, coverArt: String? = nil,
+        entry: [SongResponse]? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.comment = comment
+        self.owner = owner
+        self.`public` = `public`
+        self.songCount = songCount
+        self.duration = duration
+        self.created = created
+        self.changed = changed
+        self.coverArt = coverArt
+        self.entry = entry
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // `id` and `name` are required for a real playlist; their absence means
+        // SubsonicResponse probed an unrelated top-level object into us. decode
+        // (not decodeIfPresent) throws in that case so the probe moves on.
+        self.id = try container.decode(String.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.comment = try container.decodeIfPresent(String.self, forKey: .comment)
+        self.owner = try container.decodeIfPresent(String.self, forKey: .owner)
+        self.`public` = try container.decodeIfPresent(Bool.self, forKey: .public)
+        self.songCount = try container.decodeIfPresent(Int.self, forKey: .songCount)
+        self.duration = try container.decodeIfPresent(Int.self, forKey: .duration)
+        self.created = try container.decodeIfPresent(String.self, forKey: .created)
+        self.changed = try container.decodeIfPresent(String.self, forKey: .changed)
+        self.coverArt = try container.decodeIfPresent(String.self, forKey: .coverArt)
+        self.entry = try container.decodeIfPresent([SongResponse].self, forKey: .entry)
+    }
+}
+
+// MARK: - Starred (Favorites)
+
+/// Payload for `getStarred2` → `{ artist:[], album:[], song:[] }`. Mirrors the
+/// defensive decode of `SearchResult3`: an all-optional payload could otherwise
+/// greedily match an unrelated top-level key during SubsonicResponse probing.
+struct Starred2Response: Codable {
+    let artist: [ArtistInfo]
+    let album: [AlbumListResponse]
+    let song: [SongResponse]
+
+    enum CodingKeys: String, CodingKey {
+        case artist, album, song
+    }
+
+    init(
+        artist: [ArtistInfo] = [],
+        album: [AlbumListResponse] = [],
+        song: [SongResponse] = []
+    ) {
+        self.artist = artist
+        self.album = album
+        self.song = song
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let keys: Set<String> = Set(container.allKeys.map { $0.stringValue })
+        if !keys.isEmpty, keys.isDisjoint(with: ["artist", "album", "song"]) {
+            throw DecodingError.keyNotFound(
+                CodingKeys.song,
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "Not a starred2 payload"
+                )
+            )
+        }
+        self.artist =
+            try container.decodeIfPresent([ArtistInfo].self, forKey: .artist) ?? []
+        self.album =
+            try container.decodeIfPresent([AlbumListResponse].self, forKey: .album) ?? []
+        self.song =
+            try container.decodeIfPresent([SongResponse].self, forKey: .song) ?? []
+    }
+}
+
+// MARK: - Music Folders
+
+/// Payload for `getMusicFolders` → `{ musicFolder: [{id, name}] }`.
+struct MusicFoldersResponse: Codable {
+    let musicFolder: [MusicFolderResponse]
+
+    init(musicFolder: [MusicFolderResponse] = []) {
+        self.musicFolder = musicFolder
+    }
+}
+
+struct MusicFolderResponse: Codable, Identifiable {
+    // Subsonic music-folder ids are integers in the JSON.
+    let id: Int
+    let name: String
 }
 

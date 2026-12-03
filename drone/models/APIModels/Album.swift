@@ -81,6 +81,14 @@ import SwiftData
 
 @Model
 final class Album: Identifiable, Codable {
+    // Indexes on the fields the UI sorts and filters by: the album sort picker
+    // (name / sortName / year / artist), the genre-filtered grid (`genre`), and
+    // large-library scrolling. macOS 15+ `#Index` macro (deployment target is
+    // 15.0, so this is always available here).
+    #Index<Album>(
+        [\.name], [\.sortName], [\.genre], [\.year], [\.artist]
+    )
+
     @Attribute(.unique) var id: String
     var albumId: String
     var parent: String
@@ -98,13 +106,22 @@ final class Album: Identifiable, Codable {
     var sortName: String
     var displayAlbumArtist: String
     var created: Date
+    // Favorite + rating state, persisted so the albums grid can reflect them
+    // without a per-card network call. Optimistically toggled by the UI and
+    // reconciled with the server's star/rating state on the next sync.
+    // Inline defaults are required: these were added after the store shipped, so
+    // a lightweight migration of an existing on-disk store needs a stored default
+    // to backfill old rows (without one SwiftData fatalErrors on launch).
+    var starred: Bool = false
+    var userRating: Int = 0
 
     init(
         id: String, albumId: String, parent: String, isDir: Bool, title: String,
         name: String, album: String, artist: String, year: Int, genre: String,
         coverArt: String, duration: Float, artistId: String,
         musicBrainzId: String, sortName: String,
-        displayAlbumArtist: String, created: Date
+        displayAlbumArtist: String, created: Date,
+        starred: Bool = false, userRating: Int = 0
     ) {
         self.id = id
         self.albumId = albumId
@@ -123,6 +140,8 @@ final class Album: Identifiable, Codable {
         self.sortName = sortName
         self.displayAlbumArtist = displayAlbumArtist
         self.created = created
+        self.starred = starred
+        self.userRating = userRating
     }
 
     enum CodingKeys: String, CodingKey {
@@ -144,6 +163,8 @@ final class Album: Identifiable, Codable {
         case sortName
         case displayAlbumArtist
         case created
+        case starred
+        case userRating
     }
 
     required init(from decoder: Decoder) throws {
@@ -172,6 +193,8 @@ final class Album: Identifiable, Codable {
         self.created = try values.decode(
             Date.self, forKey: .created
         )
+        self.starred = try values.decodeIfPresent(Bool.self, forKey: .starred) ?? false
+        self.userRating = try values.decodeIfPresent(Int.self, forKey: .userRating) ?? 0
     }
 
     func encode(to encoder: Encoder) throws {
@@ -188,9 +211,12 @@ final class Album: Identifiable, Codable {
         try container.encode(genre, forKey: .genre)
         try container.encode(coverArt, forKey: .coverArt)
         try container.encode(duration, forKey: .duration)
+        try container.encode(artistId, forKey: .artistId)
         try container.encode(musicBrainzId, forKey: .musicBrainzId)
         try container.encode(sortName, forKey: .sortName)
         try container.encode(displayAlbumArtist, forKey: .displayAlbumArtist)
         try container.encode(created, forKey: .created)
+        try container.encode(starred, forKey: .starred)
+        try container.encode(userRating, forKey: .userRating)
     }
 }

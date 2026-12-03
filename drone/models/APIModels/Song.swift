@@ -33,6 +33,12 @@ final class Song: Identifiable, Codable {
     var artistId: String
     var type: String
     var discNumber: Int
+    // Favorite + rating state. `starred` is optimistically toggled by the UI and
+    // mirrors the server's star/unstar state; `userRating` is 0–5 (0 = unrated).
+    // Inline defaults for parity with Album: Song isn't in the schema today, but
+    // keeping a stored default means adding it later is a safe additive migration.
+    var starred: Bool = false
+    var userRating: Int = 0
 
     init(
         songID: String, parent: String, title: String, album: String,
@@ -40,7 +46,7 @@ final class Song: Identifiable, Codable {
         duration: Int, bitRate: Int, track: Int, year: Int, genre: String,
         size: Int, suffix: String, contentType: String, isVideo: Bool,
         path: String, albumId: String, artistId: String, type: String,
-        discNumber: Int
+        discNumber: Int, starred: Bool = false, userRating: Int = 0
     ) {
         self.id = UUID().uuidString
         self.songID = songID
@@ -65,6 +71,8 @@ final class Song: Identifiable, Codable {
         self.artistId = artistId
         self.type = type
         self.discNumber = discNumber
+        self.starred = starred
+        self.userRating = userRating
     }
 
     /// Builds a `Song` from a decoded Subsonic `SongResponse`, filling in
@@ -92,7 +100,10 @@ final class Song: Identifiable, Codable {
             albumId: s.albumId ?? "",
             artistId: s.artistId ?? "",
             type: s.type ?? "",
-            discNumber: s.discNumber ?? 0
+            discNumber: s.discNumber ?? 0,
+            // Subsonic sends `starred` as an ISO date string when favorited.
+            starred: s.starred != nil,
+            userRating: s.userRating ?? 0
         )
     }
 
@@ -120,6 +131,8 @@ final class Song: Identifiable, Codable {
         case artistId
         case type
         case discNumber
+        case starred
+        case userRating
     }
 
     required init(from decoder: Decoder) throws {
@@ -148,6 +161,8 @@ final class Song: Identifiable, Codable {
         self.artistId = try container.decodeIfPresent(String.self, forKey: .artistId) ?? ""
         self.type = try container.decodeIfPresent(String.self, forKey: .type) ?? ""
         self.discNumber = try container.decodeIfPresent(Int.self, forKey: .discNumber) ?? 0
+        self.starred = try container.decodeIfPresent(Bool.self, forKey: .starred) ?? false
+        self.userRating = try container.decodeIfPresent(Int.self, forKey: .userRating) ?? 0
     }
 
     func encode(to encoder: Encoder) throws {
@@ -176,5 +191,7 @@ final class Song: Identifiable, Codable {
         try container.encode(artistId, forKey: .artistId)
         try container.encode(type, forKey: .type)
         try container.encode(discNumber, forKey: .discNumber)
+        try container.encode(starred, forKey: .starred)
+        try container.encode(userRating, forKey: .userRating)
     }
 }

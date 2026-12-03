@@ -11,6 +11,16 @@ import CoreAudio
 import MediaPlayer
 import SwiftUI
 
+/// Isolates the high-frequency (4 Hz) playback time so it can be observed on its
+/// own, independent of `APlayer`. Because `APlayer.clock` is a `let` constant,
+/// views holding `player` via `@EnvironmentObject` are NOT invalidated when
+/// `currentTime` ticks — only views that explicitly `@ObservedObject` this clock
+/// (the progress bar) re-render. That's the whole point of splitting it out.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var currentTime: Double = 0
+}
+
 @MainActor
 class APlayer: ObservableObject {
     @Published var current: Song?
@@ -18,7 +28,6 @@ class APlayer: ObservableObject {
     @Published var isPlaying: Bool = false
     @Published var queue: [Song] = []
     @Published var curIndex: Int = 0
-    @Published var currentTime: Double = 0
     @Published var isShuffling: Bool = false
     /// Controls visibility of the right-side queue sidebar. Lives here (rather
     /// than in a view) because the toggle (PlayerView) and the panel itself
@@ -32,6 +41,16 @@ class APlayer: ObservableObject {
     }
 
     var currentDuration: Double { Double(current?.duration ?? 0) }
+
+    /// Dedicated observable for the 4 Hz playback time. Views that need the live
+    /// value observe `clock` directly (see `PlaybackProgressBar`); everything
+    /// else reads `currentTime` below, which is a plain (non-published) accessor
+    /// so it doesn't drag the whole UI into the per-tick invalidation.
+    let clock = PlaybackClock()
+
+    /// Non-published accessor so existing internal reads (`updateNowPlaying`,
+    /// etc.) keep working without being tied to `@Published` change tracking.
+    var currentTime: Double { clock.currentTime }
 
     /// Parametric equalizer. Owns the EQ settings and the AUNBandEQ unit that
     /// runs inside the audio tap installed on each AVPlayerItem.
@@ -72,10 +91,15 @@ class APlayer: ObservableObject {
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
-            guard let self else { return }
             let seconds = time.seconds
-            if !seconds.isNaN && !seconds.isInfinite {
-                self.currentTime = seconds
+            guard !seconds.isNaN, !seconds.isInfinite else { return }
+            // Delivered on the main queue (queue: .main), so we're already on
+            // the main actor's executor — assert that isolation to write the
+            // @MainActor clock without bouncing through an async Task. Writing
+            // `clock.currentTime` (not `self`) keeps the tick from invalidating
+            // every view that holds `player`; only the progress bar observes it.
+            MainActor.assumeIsolated {
+                self?.clock.currentTime = seconds
             }
         }
 
@@ -87,7 +111,14 @@ class APlayer: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.forward()
+                guard let self else { return }
+                // A track reaching its end = a completed play. Submit it before
+                // advancing. Fire-and-forget.
+                if let server = self.server, let finished = self.current {
+                    let songID = finished.songID
+                    Task { try? await server.scrobble(id: songID, submission: true) }
+                }
+                self.forward()
             }
         }
         failedItemObserver = NotificationCenter.default.addObserver(
@@ -169,7 +200,7 @@ class APlayer: ObservableObject {
         guard !queue.isEmpty else { return }
 
         player.pause()
-        currentTime = 0
+        clock.currentTime = 0
 
         current = queue[curIndex]
         guard let current else { return }
@@ -187,15 +218,26 @@ class APlayer: ObservableObject {
         isPlaying = true
         MPNowPlayingInfoCenter.default().playbackState = .playing
 
+        // Scrobble "now playing" (submission=false). Fire-and-forget: this only
+        // updates server-side play counts / recently-played and forwards to
+        // Last.fm/ListenBrainz if configured, so failures are non-fatal.
+        if let server {
+            let songID = current.songID
+            Task { try? await server.scrobble(id: songID, submission: false) }
+        }
+
         Task {
-            if !current.coverArt.isEmpty {
-                if let data = try? await server?.getCoverArt(
-                    id: current.coverArt
-                ) {
+            if !current.coverArt.isEmpty, let server {
+                let id = current.coverArt
+                // Now-playing / lock-screen artwork: request a generous size so
+                // the system artwork looks sharp. Cache manager owns the fetch.
+                let scale = NSScreen.main?.backingScaleFactor ?? 2
+                let pixelSize = Int(300 * scale)
+                if let url = server.coverArtURL(id: id, size: ImageCacheManager.masterSize) {
                     nowPlayingImage = try? await ImageCacheManager.shared.image(
-                        for: current.coverArt,
-                        data: data
-                    )
+                        for: id,
+                        pixelSize: pixelSize
+                    ) { try await URLSession.shared.data(from: url).0 }
                 }
             } else {
                 nowPlayingImage = nil
@@ -460,7 +502,7 @@ class APlayer: ObservableObject {
 
     func seek(to time: Double) {
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600))
-        currentTime = time
+        clock.currentTime = time
         updateNowPlaying()
     }
 }

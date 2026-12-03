@@ -187,8 +187,16 @@ private struct QueueArtwork: View {
         .task(id: coverArt) {
             image = nil
             guard !coverArt.isEmpty else { return }
-            guard let data = try? await server.getCoverArt(id: coverArt) else { return }
-            image = try? await ImageCacheManager.shared.image(for: coverArt, data: data)
+            // 40pt row thumbnail; manager handles cache + downsample + fetch.
+            let scale = NSScreen.main?.backingScaleFactor ?? 2
+            let pixelSize = Int(40 * scale)
+            guard let url = server.coverArtURL(
+                id: coverArt, size: ImageCacheManager.masterSize
+            ) else { return }
+            image = try? await ImageCacheManager.shared.image(
+                for: coverArt,
+                pixelSize: pixelSize
+            ) { try await URLSession.shared.data(from: url).0 }
         }
     }
 }
